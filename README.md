@@ -63,6 +63,7 @@ flakyguard reports/*.xml --json
 | `--min-runs N` | Runs required before a test can be called flaky (default 3) |
 | `--json` | Machine-readable output |
 | `--fail-on-flaky` | Exit 1 if any flaky test is found |
+| `--top N` | Show only the N highest flake scores in the table (default: all) |
 
 ## How the score works
 
