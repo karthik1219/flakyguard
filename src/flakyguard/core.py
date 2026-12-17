@@ -45,12 +45,18 @@ def parse_junit_xml(path: str) -> list[TestResult]:
 def parse_testng_xml(path: str) -> list[TestResult]:
     """Parse a TestNG testng-results.xml report."""
     results: list[TestResult] = []
-    for method in ET.parse(path).getroot().iter():
-        if _local(method.tag) != "test-method":
+    classname = ""
+    for event, method in ET.iterparse(path, events=("start", "end")):
+        tag = _local(method.tag)
+        if tag == "class":
+            classname = method.get("name", "") if event == "start" else ""
+        if event != "start" or tag != "test-method":
             continue
         if method.get("is-config") == "true":
             continue
         name = method.get("name", "unknown")
+        if classname:
+            name = f"{classname}::{name}"
         outcome = (method.get("status") or "").upper()
         # TestNG reports unsuccessful attempts that will be retried as SKIP.
         if outcome == "SKIP" and method.get("retried") == "true":
