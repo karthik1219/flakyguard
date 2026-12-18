@@ -18,12 +18,24 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
+def _iter_elements(path: str, target_tag: str):
+    """Yield (elem, parent) for finished elements matching ``target_tag`` in streaming order."""
+    stack: list[ET.Element] = []
+    with open(path, "rb") as fh:
+        for event, elem in ET.iterparse(fh, events=("start", "end")):
+            if event == "start":
+                stack.append(elem)
+                continue
+            stack.pop()
+            if _local(elem.tag) == target_tag:
+                parent = stack[-1] if stack else None
+                yield elem, parent
+
+
 def parse_junit_xml(path: str) -> list[TestResult]:
     """Parse a JUnit XML report (Surefire, pytest, Jest, Go, ...)."""
     results: list[TestResult] = []
-    for case in ET.parse(path).getroot().iter():
-        if _local(case.tag) != "testcase":
-            continue
+    for case, parent in _iter_elements(path, "testcase"):
         name = case.get("name", "unknown")
         classname = case.get("classname", "")
         full = f"{classname}::{name}" if classname else name
@@ -39,18 +51,31 @@ def parse_junit_xml(path: str) -> list[TestResult]:
         except ValueError:
             duration = 0.0
         results.append(TestResult(full, status, duration))
+        case.clear()
+        if parent is not None:
+            parent.remove(case)
     return results
 
 
 def parse_testng_xml(path: str) -> list[TestResult]:
     """Parse a TestNG testng-results.xml report."""
     results: list[TestResult] = []
-    for method in ET.parse(path).getroot().iter():
-        if _local(method.tag) != "test-method":
+    classname = ""
+    parent = None
+    for event, method in ET.iterparse(path, events=("start", "end")):
+        tag = _local(method.tag)
+        if tag == "class":
+            classname = method.get("name", "") if event == "start" else ""
+        if event != "start" or tag != "test-method":
             continue
         if method.get("is-config") == "true":
+            method.clear()
+            if parent is not None:
+                parent.remove(method)
             continue
         name = method.get("name", "unknown")
+        if classname:
+            name = f"{classname}::{name}"
         outcome = (method.get("status") or "").upper()
         # TestNG reports unsuccessful attempts that will be retried as SKIP.
         if outcome == "SKIP" and method.get("retried") == "true":
@@ -61,13 +86,20 @@ def parse_testng_xml(path: str) -> list[TestResult]:
         except ValueError:
             duration = 0.0
         results.append(TestResult(name, status, duration))
+        method.clear()
+        if parent is not None:
+            parent.remove(method)
     return results
 
 
 def parse_report(path: str) -> list[TestResult]:
     """Auto-detect JUnit vs TestNG by root element."""
-    root = ET.parse(path).getroot()
-    if _local(root.tag) == "testng-results":
+    root_tag = ""
+    with open(path, "rb") as fh:
+        for _, elem in ET.iterparse(fh, events=("start",)):
+            root_tag = _local(elem.tag)
+            break
+    if root_tag == "testng-results":
         return parse_testng_xml(path)
     return parse_junit_xml(path)
 

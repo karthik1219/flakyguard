@@ -449,3 +449,53 @@ def test_name_filter_reports_invalid_pattern(flag, capsys):
         main(["report.xml", flag, "["])
     assert exc.value.code == 2
     assert f"{flag}: invalid regular expression" in capsys.readouterr().err
+def test_ctrf_exports_last_run_with_cross_run_history(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    final = tmp_path / "run3.xml"
+    final.write_text(
+        final.read_text()
+        .replace('name="coin"/>', 'name="coin" time="0.25"/>')
+        .replace('name="stable"/>', 'name="stable"><skipped/></testcase>')
+    )
+    assert main([*paths, "--ctrf", "--min-score", "0.9", "--fail-on-flaky"]) == 1
+    output = capsys.readouterr()
+    assert not output.err
+    payload = json.loads(output.out)
+    assert payload["reportFormat"] == "CTRF"
+    assert payload["specVersion"] == "0.3.0"
+    results = payload["results"]
+    assert results["tool"]["name"] == "flakyguard"
+    assert results["summary"] == {
+        "tests": 3, "passed": 1, "failed": 1, "skipped": 1,
+        "pending": 0, "other": 0, "start": 0, "stop": 0,
+    }
+    assert results["tests"] == [
+        {"name": "S::coin", "status": "passed", "duration": 250},
+        {"name": "S::mostly", "status": "failed", "duration": 0},
+        {"name": "S::stable", "status": "skipped", "duration": 0},
+    ]
+    history = results["extra"]["flakyguard.history"]
+    assert history == {
+        "reportCount": 4,
+        "tests": [{
+            "name": "S::coin", "runs": 4, "passes": 2, "fails": 2, "skips": 0,
+            "flake_score": 1.0, "flaky": True,
+        }],
+    }
+
+
+def test_ctrf_empty_report(tmp_path, capsys):
+    report = tmp_path / "empty.xml"
+    report.write_text("<testsuite/>")
+    assert main([str(report), "--ctrf"]) == 0
+    results = json.loads(capsys.readouterr().out)["results"]
+    assert results["summary"]["tests"] == 0
+    assert results["tests"] == []
+    assert results["extra"]["flakyguard.history"] == {"reportCount": 1, "tests": []}
+
+
+def test_ctrf_conflicts_with_json(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["report.xml", "--json", "--ctrf"])
+    assert exc.value.code == 2
+    assert "not allowed with argument --json" in capsys.readouterr().err
