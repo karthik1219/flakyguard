@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import io
 import re
 import math
 import sys
@@ -123,6 +124,10 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--json", action="store_true", help="output JSON instead of a table")
     output.add_argument("--ctrf", action="store_true", help="output CTRF JSON for the last input report")
     output.add_argument("--markdown", action="store_true", help="output matching flaky tests as a Markdown table")
+    parser.add_argument(
+        "--output", type=Path, metavar="PATH",
+        help="write JSON, CSV, or Markdown output to a file instead of stdout",
+    )
     parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
     parser.add_argument(
         "--max-flaky",
@@ -141,6 +146,8 @@ def main(argv: list[str] | None = None) -> int:
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
     args = parser.parse_args(argv)
+    if args.output is not None and not (args.json or args.csv or args.markdown):
+        parser.error("--output requires --json, --csv, or --markdown")
     if not 0 <= args.min_score <= 1:
         parser.error("--min-score must be between 0 and 1")
     if args.min_fails is not None and args.min_fails < 1:
@@ -214,16 +221,27 @@ def main(argv: list[str] | None = None) -> int:
     ]
     flaky = [r for r in matching if r["flaky"]]
 
-    if args.csv:
-        writer = csv.writer(sys.stdout, lineterminator="\n")
-        fields = ("flake_score", "passes", "fails", "skips", "runs")
-        writer.writerow((*fields, "test"))
-        for row in flaky:
-            writer.writerow([row[field] for field in fields] + [row["name"]])
-    elif args.markdown:
-        print(render_markdown(flaky))
-    elif args.json:
-        print(json.dumps({"flaky": flaky, "all": matching}, indent=2))
+    if args.csv or args.markdown or args.json:
+        if args.csv:
+            buffer = io.StringIO(newline="")
+            writer = csv.writer(buffer, lineterminator="\n")
+            fields = ("flake_score", "passes", "fails", "skips", "runs")
+            writer.writerow((*fields, "test"))
+            for row in flaky:
+                writer.writerow([row[field] for field in fields] + [row["name"]])
+            content = buffer.getvalue()
+        elif args.markdown:
+            content = render_markdown(flaky) + "\n"
+        else:
+            content = json.dumps({"flaky": flaky, "all": matching}, indent=2) + "\n"
+        if args.output is None:
+            print(content, end="")
+        else:
+            try:
+                args.output.write_text(content, encoding="utf-8", newline="")
+            except OSError as exc:
+                print(f"error: could not write report {args.output}: {exc.strerror or exc}", file=sys.stderr)
+                return 2
     elif args.ctrf:
         print(render_ctrf(last_run, matching, len(reports), package_version))
     elif args.html is not None:
