@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
+import math
 import sys
 from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version
@@ -10,7 +12,7 @@ import xml.etree.ElementTree as ET
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import analyze, parse_report
+from .core import TestResult, analyze, parse_report
 from .html_report import render_report
 
 
@@ -28,6 +30,50 @@ def render_markdown(flaky: list[dict]) -> str:
             f"| {row['avg_duration']:.2f}s | {name} |"
         )
     return "\n".join(lines)
+
+
+def name_pattern(value: str) -> re.Pattern[str]:
+    try:
+        return re.compile(value)
+    except re.error as exc:
+        raise argparse.ArgumentTypeError(f"invalid regular expression: {exc}") from exc
+def render_ctrf(
+    last_run: list[TestResult],
+    matching: list[dict],
+    report_count: int,
+    package_version: str,
+) -> str:
+    """Report one run, with the cross-run ranking in a CTRF extension."""
+    summary = dict.fromkeys(("passed", "failed", "skipped", "pending", "other"), 0)
+    tests = []
+    for result in last_run:
+        milliseconds = result.duration * 1000
+        if not math.isfinite(milliseconds) or milliseconds < 0:
+            milliseconds = 0
+        tests.append({
+            "name": result.name or "unknown",
+            "status": result.status,
+            "duration": milliseconds,
+        })
+        summary[result.status] += 1
+    # Input run timestamps are unavailable; match the junit-to-ctrf convention.
+    summary.update(tests=len(tests), start=0, stop=0)
+    fields = ("name", "runs", "passes", "fails", "skips", "flake_score", "flaky")
+    return json.dumps({
+        "reportFormat": "CTRF",
+        "specVersion": "0.3.0",
+        "results": {
+            "tool": {"name": "flakyguard", "version": package_version},
+            "summary": summary,
+            "tests": tests,
+            "extra": {
+                "flakyguard.history": {
+                    "reportCount": report_count,
+                    "tests": [{field: row[field] for field in fields} for row in matching],
+                },
+            },
+        },
+    }, indent=2, allow_nan=False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,6 +104,14 @@ def main(argv: list[str] | None = None) -> int:
         help="only report tests that failed at least N times",
     )
     parser.add_argument(
+        "--include", type=name_pattern, metavar="REGEX",
+        help="only track tests whose full name matches REGEX",
+    )
+    parser.add_argument(
+        "--exclude", type=name_pattern, metavar="REGEX",
+        help="ignore tests whose full name matches REGEX",
+    )
+    parser.add_argument(
         "--top",
         type=int,
         metavar="N",
@@ -67,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--csv", action="store_true", help="output matching flaky tests as CSV")
     output.add_argument("--html", type=Path, metavar="PATH", help="write a standalone HTML report")
     output.add_argument("--json", action="store_true", help="output JSON instead of a table")
+    output.add_argument("--ctrf", action="store_true", help="output CTRF JSON for the last input report")
     output.add_argument("--markdown", action="store_true", help="output matching flaky tests as a Markdown table")
     parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
     parser.add_argument(
@@ -115,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
             reports.append(argument)
 
     results = []
+    last_run = []
     for path in reports:
         try:
             if path == "-":
@@ -124,9 +180,11 @@ def main(argv: list[str] | None = None) -> int:
                     report_path = Path(folder) / "stdin.xml"
                     with report_path.open("wb") as target:
                         copyfileobj(sys.stdin.buffer, target)
-                    results.extend(parse_report(str(report_path)))
+                    last_run = parse_report(str(report_path))
+                    results.extend(last_run)
             else:
-                results.extend(parse_report(path))
+                last_run = parse_report(path)
+                results.extend(last_run)
         except FileNotFoundError:
             print(f"error: report file not found: {path}", file=sys.stderr)
             return 2
@@ -139,6 +197,13 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
             return 2
+
+    if args.include or args.exclude:
+        results = [
+            result for result in results
+            if (not args.include or args.include.search(result.name))
+            and (not args.exclude or not args.exclude.search(result.name))
+        ]
 
     report = analyze(results, min_runs=args.min_runs)
     matching = [
@@ -159,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_markdown(flaky))
     elif args.json:
         print(json.dumps({"flaky": flaky, "all": matching}, indent=2))
+    elif args.ctrf:
+        print(render_ctrf(last_run, matching, len(reports), package_version))
     elif args.html is not None:
         try:
             args.html.write_text(render_report(flaky, len(reports)), encoding="utf-8")

@@ -61,6 +61,23 @@ Show  the  10  highest-scoring  tests,  sorted  by  failure  count  (--sort  sco
 
     flakyguard  run1.xml  run2.xml  run3.xml  --top  10  --sort  fails
   
+### CTRF export
+
+Pass reports in run order and use `--ctrf` to write
+[Common Test Report Format](https://www.ctrf.io/docs/specification/overview) JSON:
+
+```bash
+flakyguard run1.xml run2.xml run3.xml --ctrf > ctrf-report.json
+```
+
+The standard `results.tests` and `results.summary` describe only the last
+input report; durations are in milliseconds and unavailable run timestamps
+are zero. Two separate runs are not retries of the same test. The comparison
+across all input reports is in `results.extra["flakyguard.history"]`. Its
+`tests` use the same score and failure filters as `--json`; the standard
+last-run results stay unfiltered. If passing a directory, its XML files are
+processed in filename order. CI gate flags still use the cross-run comparison.
+
 ### CI gate
 
 Fail the build when flakiness crosses your line:
@@ -105,12 +122,49 @@ Use `stash` / `unstash` (or `copyArtifacts`) to gather XML reports across runs i
 flakyguard reports/*.xml --fail-on-flaky
 ```
 
+#### GitLab CI
+
+Add this job to `.gitlab-ci.yml` in the FlakyGuard checkout. It runs the
+same suite three times and writes one JUnit report per run. A failed
+test still produces a report, so the comparison runs before the job fails.
+
+```yaml
+flaky-gate:
+  image: python:3.12
+  script:
+    - python -m pip install . pytest
+    - |
+      result=0
+      for run in 1 2 3; do
+        python -m pytest --junitxml="run-$run.xml" || result=$?
+      done
+      flakyguard run-1.xml run-2.xml run-3.xml --fail-on-flaky || exit $?
+      exit "$result"
+```
+
 #### Azure DevOps
 
-Publish XML reports from each test job via the `PublishPipelineArtifact` task, download them into `reports/` in a downstream gate job, and run:
+Use this job under `jobs:` in `azure-pipelines.yml`. It checks out FlakyGuard
+and compares three JUnit reports from the same job. If the suite fails
+consistently, the saved pytest exit code still fails the job.
 
-```bash
-flakyguard reports/*.xml --fail-on-flaky
+```yaml
+- job: flaky_gate
+  pool:
+    vmImage: ubuntu-latest
+  steps:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: '3.12'
+    - bash: |
+        set -e
+        python -m pip install . pytest
+        result=0
+        for run in 1 2 3; do
+          python -m pytest --junitxml="run-$run.xml" || result=$?
+        done
+        flakyguard run-1.xml run-2.xml run-3.xml --fail-on-flaky || exit $?
+        exit "$result"
 ```
 
 You can also pass a directory, for example `flakyguard reports/`. Each `*.xml` file directly inside it counts as one run. Subdirectories are skipped. You can mix directories and individual report paths.
@@ -147,6 +201,8 @@ external assets and includes every matching flaky test, highest score first.
 |---|---|
 | `--version` | Print the package version and exit without reading reports |
 | `--min-runs N` | Runs required before a test can be called flaky (default 3) |
+| `--include REGEX` | Track only tests whose full name matches a Python regular expression, e.g. `--include '^LoginTest::'`. |
+| `--exclude REGEX` | Ignore matching tests, e.g. `--exclude 'slow$'`. Exclusions win if both patterns match. Both filters apply before scoring and CI checks. |
 | `--min-score SCORE` | Filter reports and the CI gate to scores at or above this value, from 0 to 1 (default 0). This also filters JSON’s `all` list. |
 | `--min-fails N` | Only report tests that failed at least N times (N ≥ 1). Composes with `--min-score` across table, JSON, CSV, Markdown, HTML, and `--fail-on-flaky`. |
 | `--top N` | Select the N highest scores before sorting the table. Does not limit JSON, CSV, Markdown, or HTML. |
@@ -168,12 +224,13 @@ stable (always passes *or* always fails), `1` means a coin flip. Tests are
 only flagged flaky if they both passed and failed across at least `--min-runs`
 runs.
 
-For TestNG, each attempt counts as a run. A `SKIP` marked `retried="true"`
+TestNG methods are grouped by `Class::method` when the class name is available.
+Each attempt counts as a run. A `SKIP` marked `retried="true"`
 counts as a failed attempt. Ordinary skips stay out of the score, and
 configuration methods are ignored. A failure followed by a successful retry
 scores 1.0, but still needs a third attempt to meet the default threshold.
-Try `flakyguard examples/testng-retries.xml --min-runs 2` to see `pay` flagged
-while `refund` (two failed attempts) stays off the list.
+Try `flakyguard examples/testng-retries.xml --min-runs 2` to see `CheckoutTest::pay`
+flagged while `CheckoutTest::refund` (two failed attempts) stays off the list.
 
 ## Roadmap
 
