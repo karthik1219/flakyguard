@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 
 import pytest
@@ -282,6 +283,38 @@ def test_csv_conflicts_with_json():
     with pytest.raises(SystemExit) as exc:
         main(["report.xml", "--json", "--csv"])
     assert exc.value.code == 2
+def test_stdin_mixes_with_files(tmp_path, monkeypatch, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--json"]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(RUNS[0].encode())))
+    assert main(["-", *paths[1:], "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+
+def test_stdin_preserves_report_encoding(monkeypatch, capsys):
+    report = (
+        '<?xml version="1.0" encoding="ISO-8859-1"?>'
+        '<testng-results><test-method name="café" status="PASS"/></testng-results>'
+    )
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(report.encode("latin-1"))))
+    assert main(["-", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["all"][0]["name"] == "café"
+
+
+def test_stdin_malformed_report(monkeypatch, capsys):
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"<broken>")))
+    assert main(["-"]) == 2
+    assert "could not parse XML report -" in capsys.readouterr().err
+
+
+def test_repeated_stdin_is_rejected(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["-", "-"])
+    assert exc.value.code == 2
+    assert "standard input (-) can only be read once" in capsys.readouterr().err
+
+
 def test_missing_report_file_is_a_friendly_error(tmp_path, capsys):
     missing = tmp_path / "nope.xml"
     assert main([str(missing)]) == 2

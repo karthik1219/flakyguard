@@ -44,6 +44,13 @@ FLAKE  PASS  FAIL  AVG      TEST
 1 flaky test(s) out of 3 tracked.
 ```
 
+Use `-` once to read a complete XML report from standard input. You can
+combine it with files from earlier runs:
+
+```bash
+flakyguard run1.xml run2.xml - < run3.xml
+```
+
 Works with reports from:
 
 - **TestNG** (`testng-results.xml`)

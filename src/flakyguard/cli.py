@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version
 import xml.etree.ElementTree as ET
+from shutil import copyfileobj
+from tempfile import TemporaryDirectory
 
 from .core import analyze, parse_report
 from .html_report import render_report
@@ -39,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         from . import __version__ as package_version
 
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
-    parser.add_argument("reports", nargs="+", help="JUnit or TestNG XML report files, one per run")
+    parser.add_argument("reports", nargs="+", help="JUnit or TestNG XML reports, one per run (use - once for stdin)")
     parser.add_argument("--min-runs", type=int, default=3, help="minimum runs before a test can be called flaky (default 3)")
     parser.add_argument(
         "--min-score",
@@ -95,8 +97,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.min_runs < 1:
         parser.error("--min-runs must be 1 or greater")
 
+    if args.reports.count("-") > 1:
+        parser.error("standard input (-) can only be read once")
+
     reports = []
     for argument in args.reports:
+        if argument == "-":
+            reports.append(argument)
+            continue
         directory = Path(argument)
         if directory.is_dir():
             files = sorted(path for path in directory.glob("*.xml") if path.is_file())
@@ -109,7 +117,16 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     for path in reports:
         try:
-            results.extend(parse_report(path))
+            if path == "-":
+                # Detection and parsing both open the report. Give them a
+                # reusable file without keeping the whole stream in memory.
+                with TemporaryDirectory() as folder:
+                    report_path = Path(folder) / "stdin.xml"
+                    with report_path.open("wb") as target:
+                        copyfileobj(sys.stdin.buffer, target)
+                    results.extend(parse_report(str(report_path)))
+            else:
+                results.extend(parse_report(path))
         except FileNotFoundError:
             print(f"error: report file not found: {path}", file=sys.stderr)
             return 2
