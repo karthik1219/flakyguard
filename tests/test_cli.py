@@ -532,3 +532,32 @@ def test_ctrf_conflicts_with_json(capsys):
         main(["report.xml", "--json", "--ctrf"])
     assert exc.value.code == 2
     assert "not allowed with argument --json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--json", "--csv", "--markdown"])
+def test_output_file_matches_standard_output(tmp_path, capsys, flag):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "report"
+    assert main([*paths, flag]) == 0
+    expected = capsys.readouterr().out
+    assert expected
+    assert main([*paths, flag, "--output", str(target)]) == 0
+    assert target.read_bytes() == expected.encode("utf-8")
+    assert capsys.readouterr() == ("", "")
+
+
+def test_output_file_preserves_gate_status(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    target = tmp_path / "report.json"
+    assert main([*paths, "--json", "--output", str(target), "--fail-on-flaky"]) == 1
+    assert json.loads(target.read_text(encoding="utf-8"))["flaky"]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_output_file_reports_write_failure(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--csv", "--output", str(tmp_path)]) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "could not write report" in result.err
+    assert "Traceback" not in result.err
