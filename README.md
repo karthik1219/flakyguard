@@ -98,12 +98,49 @@ Use `stash` / `unstash` (or `copyArtifacts`) to gather XML reports across runs i
 flakyguard reports/*.xml --fail-on-flaky
 ```
 
+#### GitLab CI
+
+Add this job to `.gitlab-ci.yml` in the FlakyGuard checkout. It runs the
+same suite three times and writes one JUnit report per run. A failed
+test still produces a report, so the comparison runs before the job fails.
+
+```yaml
+flaky-gate:
+  image: python:3.12
+  script:
+    - python -m pip install . pytest
+    - |
+      result=0
+      for run in 1 2 3; do
+        python -m pytest --junitxml="run-$run.xml" || result=$?
+      done
+      flakyguard run-1.xml run-2.xml run-3.xml --fail-on-flaky || exit $?
+      exit "$result"
+```
+
 #### Azure DevOps
 
-Publish XML reports from each test job via the `PublishPipelineArtifact` task, download them into `reports/` in a downstream gate job, and run:
+Use this job under `jobs:` in `azure-pipelines.yml`. It checks out FlakyGuard
+and compares three JUnit reports from the same job. If the suite fails
+consistently, the saved pytest exit code still fails the job.
 
-```bash
-flakyguard reports/*.xml --fail-on-flaky
+```yaml
+- job: flaky_gate
+  pool:
+    vmImage: ubuntu-latest
+  steps:
+    - task: UsePythonVersion@0
+      inputs:
+        versionSpec: '3.12'
+    - bash: |
+        set -e
+        python -m pip install . pytest
+        result=0
+        for run in 1 2 3; do
+          python -m pytest --junitxml="run-$run.xml" || result=$?
+        done
+        flakyguard run-1.xml run-2.xml run-3.xml --fail-on-flaky || exit $?
+        exit "$result"
 ```
 
 You can also pass a directory, for example `flakyguard reports/`. Each `*.xml` file directly inside it counts as one run. Subdirectories are skipped. You can mix directories and individual report paths.
