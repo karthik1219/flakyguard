@@ -140,6 +140,8 @@ external assets and includes every matching flaky test, highest score first.
 |---|---|
 | `--version` | Print the package version and exit without reading reports |
 | `--min-runs N` | Runs required before a test can be called flaky (default 3) |
+| `--include REGEX` | Track only tests whose full name matches a Python regular expression, e.g. `--include '^LoginTest::'`. |
+| `--exclude REGEX` | Ignore matching tests, e.g. `--exclude 'slow$'`. Exclusions win if both patterns match. Both filters apply before scoring and CI checks. |
 | `--min-score SCORE` | Filter reports and the CI gate to scores at or above this value, from 0 to 1 (default 0). This also filters JSON’s `all` list. |
 | `--min-fails N` | Only report tests that failed at least N times (N ≥ 1). Composes with `--min-score` across table, JSON, CSV, Markdown, HTML, and `--fail-on-flaky`. |
 | `--top N` | Select the N highest scores before sorting the table. Does not limit JSON, CSV, Markdown, or HTML. |

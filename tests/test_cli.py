@@ -417,3 +417,35 @@ def test_table_hides_stable_tests_by_default(tmp_path, capsys):
     paths = write_reports(tmp_path)
     assert main(paths) == 0
     assert "S::stable" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("filters", "names"),
+    [
+        (["--include", "coin$"], {"S::coin"}),
+        (["--exclude", "coin$"], {"S::mostly", "S::stable"}),
+        (["--include", "^S::", "--exclude", "mostly"], {"S::coin", "S::stable"}),
+        (["--include", "missing"], set()),
+        (["--exclude", "missing"], {"S::coin", "S::mostly", "S::stable"}),
+    ],
+)
+def test_name_filters_select_tracked_tests(tmp_path, capsys, filters, names):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--json", *filters]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert {row["name"] for row in data["all"]} == names
+    assert {row["name"] for row in data["flaky"]} == names - {"S::stable"}
+
+
+def test_exclusion_takes_precedence_for_ci_gate(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--include", "coin", "--exclude", "coin", "--fail-on-flaky"]) == 0
+    assert "S::coin" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--include", "--exclude"])
+def test_name_filter_reports_invalid_pattern(flag, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["report.xml", flag, "["])
+    assert exc.value.code == 2
+    assert f"{flag}: invalid regular expression" in capsys.readouterr().err
