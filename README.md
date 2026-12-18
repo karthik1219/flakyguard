@@ -61,6 +61,18 @@ Show  the  10  highest-scoring  tests,  sorted  by  failure  count  (--sort  sco
 
     flakyguard  run1.xml  run2.xml  run3.xml  --top  10  --sort  fails
   
+### Save a report to a file
+
+Use `--output PATH` with `--json`, `--csv`, or `--markdown`. Without it,
+these formats still go to standard output.
+
+```bash
+flakyguard run1.xml run2.xml run3.xml --json --output flaky-report.json
+```
+
+The output file is overwritten if it already exists. CI gate exit codes are
+unchanged.
+
 ### CTRF export
 
 Pass reports in run order and use `--ctrf` to write
