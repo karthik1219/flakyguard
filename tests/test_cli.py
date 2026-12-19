@@ -532,3 +532,51 @@ def test_ctrf_conflicts_with_json(capsys):
         main(["report.xml", "--json", "--ctrf"])
     assert exc.value.code == 2
     assert "not allowed with argument --json" in capsys.readouterr().err
+
+
+def test_explain_flag_table_and_json_output(tmp_path, capsys):
+    r1 = tmp_path / "r1.xml"
+    r2 = tmp_path / "r2.xml"
+    r3 = tmp_path / "r3.xml"
+
+    r1.write_text('<testsuite><testcase name="testA" time="0.1"><failure/></testcase></testsuite>')
+    r2.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+    r3.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+
+    # Table output with --explain
+    assert main([str(r1), str(r2), str(r3), "--explain", "--no-color"]) == 0
+    out = capsys.readouterr().out
+    assert "Explanation for testA:" in out
+    assert "Pass count: 2 | Fail count: 1 | Total runs seen: 3" in out
+    assert "Score calculation inputs:" in out
+    assert "Flaky score formula:" in out
+
+    # JSON output with --explain
+    assert main([str(r1), str(r2), str(r3), "--json", "--explain"]) == 0
+    json_out = json.loads(capsys.readouterr().out)
+    assert len(json_out["flaky"]) == 1
+    exp = json_out["flaky"][0]["explanation"]
+    assert exp["passes"] == 2
+    assert exp["fails"] == 1
+    assert exp["runs"] == 3
+
+
+def test_no_color_flag_and_env_var(tmp_path, capsys, monkeypatch):
+    r1 = tmp_path / "r1.xml"
+    r2 = tmp_path / "r2.xml"
+    r3 = tmp_path / "r3.xml"
+
+    r1.write_text('<testsuite><testcase name="testA" time="0.1"><failure/></testcase></testsuite>')
+    r2.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+    r3.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+
+    # --no-color flag
+    assert main([str(r1), str(r2), str(r3), "--no-color"]) == 0
+    out_flag = capsys.readouterr().out
+    assert "\033[" not in out_flag
+
+    # NO_COLOR environment variable
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main([str(r1), str(r2), str(r3)]) == 0
+    out_env = capsys.readouterr().out
+    assert "\033[" not in out_env

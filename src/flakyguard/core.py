@@ -144,3 +144,27 @@ def analyze(results: list[TestResult], min_runs: int = 3) -> list[dict]:
             }
         )
     return sorted(report, key=lambda d: (-d["flake_score"], -d["fails"], d["name"]))
+
+
+def explain_flaky_test(row: dict, total_reports: int = 0) -> str:
+    """Return a plain wording explanation of why a test was flagged flaky and its score calculation inputs."""
+    passes = row["passes"]
+    fails = row["fails"]
+    runs = row["runs"]
+    score = row["flake_score"]
+    p = passes / runs if runs > 0 else 0.0
+
+    reports_info = f" across {total_reports} report(s)" if total_reports > 0 else ""
+    lines = [
+        f"  Explanation for {row['name']}:",
+        f"    • Pass count: {passes} | Fail count: {fails} | Total runs seen: {runs}{reports_info}",
+        f"    • Score calculation inputs: pass_rate (p) = {passes}/{runs} = {p:.4f}",
+        f"    • Flaky score formula: Shannon entropy -(p * log2(p) + (1 - p) * log2(1 - p)) = {score:.4f}",
+    ]
+    if row.get("flaky"):
+        lines.append(
+            f"    • Reason: Flagged flaky because test has both passes ({passes}) and fails ({fails}) across {runs} runs."
+        )
+    else:
+        lines.append("    • Reason: Not flagged as flaky.")
+    return "\n".join(lines)

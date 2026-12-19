@@ -1,19 +1,25 @@
-from __future__ import annotations
-
 import argparse
 import csv
 import json
-import re
 import math
+import os
+import re
 import sys
-from pathlib import Path
-from importlib.metadata import PackageNotFoundError, version
 import xml.etree.ElementTree as ET
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import TestResult, analyze, parse_report
+from .core import TestResult, analyze, explain_flaky_test, parse_report
 from .html_report import render_report
+
+
+def colorize(text: str, color_code: str, use_color: bool) -> str:
+    """Format text with ANSI color code unless color is disabled."""
+    if not use_color:
+        return text
+    return f"\033[{color_code}m{text}\033[0m"
 
 
 def render_markdown(flaky: list[dict]) -> str:
@@ -140,6 +146,16 @@ def main(argv: list[str] | None = None) -> int:
         "--sort", choices=("score", "name", "fails", "duration"), default="score",
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
+    parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="show plain-text explanation of inputs and score calculation for flagged flaky tests",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="disable ANSI color formatting in terminal output",
+    )
     args = parser.parse_args(argv)
     if not 0 <= args.min_score <= 1:
         parser.error("--min-score must be between 0 and 1")
@@ -214,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
     ]
     flaky = [r for r in matching if r["flaky"]]
 
+    no_color = args.no_color or bool(os.getenv("NO_COLOR"))
+    use_color = not no_color and sys.stdout.isatty()
+
     if args.csv:
         writer = csv.writer(sys.stdout, lineterminator="\n")
         fields = ("flake_score", "passes", "fails", "skips", "runs")
@@ -223,6 +242,23 @@ def main(argv: list[str] | None = None) -> int:
     elif args.markdown:
         print(render_markdown(flaky))
     elif args.json:
+        if args.explain:
+            for r in matching:
+                p = r["passes"] / r["runs"] if r["runs"] > 0 else 0.0
+                r["explanation"] = {
+                    "passes": r["passes"],
+                    "fails": r["fails"],
+                    "runs": r["runs"],
+                    "pass_rate": round(p, 4),
+                    "inputs": f"passes={r['passes']}, fails={r['fails']}, runs={r['runs']}",
+                    "flake_score": r["flake_score"],
+                    "reason": (
+                        f"Flagged flaky because test has both passes ({r['passes']}) "
+                        f"and fails ({r['fails']}) across {r['runs']} runs"
+                        if r["flaky"]
+                        else "Not flagged as flaky"
+                    ),
+                }
         print(json.dumps({"flaky": flaky, "all": matching}, indent=2))
     elif args.ctrf:
         print(render_ctrf(last_run, matching, len(reports), package_version))
@@ -238,7 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         if not table_rows:
             print(f"No flaky tests found across {len(reports)} report(s).")
         else:
-            print(f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST")
+            header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
+            print(colorize(header, "1", use_color))
             if args.sort == "name":
                 shown.sort(key=lambda row: row["name"])
             elif args.sort == "fails":
@@ -247,7 +284,11 @@ def main(argv: list[str] | None = None) -> int:
                 shown.sort(key=lambda row: row["avg_duration"], reverse=True)
             for r in shown:
                 duration = f"{r['avg_duration']:.2f}s"
-                print(f"{r['flake_score']:<7}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}")
+                score_str = f"{r['flake_score']:<7}"
+                colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
+                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}")
+                if args.explain:
+                    print(explain_flaky_test(r, len(reports)))
             if len(shown) < len(table_rows):
                 print(
                     f"\nShowing top {len(shown)} of {len(table_rows)} "
