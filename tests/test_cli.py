@@ -52,6 +52,27 @@ def write_reports(tmp_path):
     return paths
 
 
+def test_warns_only_when_a_test_is_skipped_in_every_report(tmp_path, capsys):
+    always = '<testcase name="always"><skipped/></testcase>'
+    sometimes = '<testcase name="sometimes"><skipped/></testcase>'
+    missing = '<testcase name="missing"><skipped/></testcase>'
+    first = tmp_path / "first.xml"
+    second = tmp_path / "second.xml"
+    first.write_text(f"<testsuite>{always}{sometimes}{missing}{missing}</testsuite>")
+    second.write_text(f'<testsuite>{always}<testcase name="sometimes"/></testsuite>')
+
+    assert main([str(first), str(second), "--json", "--fail-on-flaky"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["flaky"] == []
+    assert "always" in captured.err
+    assert "skipped in all 2 reports" in captured.err
+    assert "sometimes" not in captured.err
+    assert "missing" not in captured.err
+
+    assert main([str(first), str(second), "--exclude", "^always$"]) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_table_shows_average_seconds_without_changing_json(monkeypatch, capsys):
     records = [TestResult("slow", "failed", 1.234)] + [TestResult("slow", "passed", 1.234)] * 2
     monkeypatch.setattr("flakyguard.cli.parse_report", lambda path: records)
