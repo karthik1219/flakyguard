@@ -1,0 +1,6 @@
+- id: flakyguard
+  name: Compare repeated test reports with FlakyGuard
+  entry: flakyguard
+  language: python
+  types: [xml]
+  require_serial: true

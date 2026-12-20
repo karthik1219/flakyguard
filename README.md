@@ -2,8 +2,8 @@
 
 **Find your flaky tests before they find your release.**
 
-FlakyGuard compares JUnit / TestNG XML reports from repeated CI runs and ranks
-tests by how often they flip between pass and fail. A test that always fails is
+FlakyGuard compares JUnit / TestNG XML and Allure JSON from repeated CI runs.
+It ranks tests by how often they flip between pass and fail. A test that always fails is
 broken. A test that sometimes passes is flaky — and that's the one quietly
 eating your team's trust in CI.
 
@@ -30,8 +30,7 @@ flakyguard examples/run1.xml examples/run2.xml examples/run3.xml examples/run4.x
 
 ## Usage
 
-Point it at the report XML from several runs of the same suite:
-
+Pass reports from several runs of the same suite.
 
 ```bash
 flakyguard run1.xml run2.xml run3.xml run4.xml run5.xml
@@ -57,21 +56,26 @@ Works with reports from:
 - **JUnit / Surefire** (Maven, Gradle)
 - **pytest** (`--junitxml`)
 - **Jest, Go, .NET** and anything else emitting JUnit XML
+- **Allure** (`*-result.json` files or results directories)
+
 Show  the  10  highest-scoring  tests,  sorted  by  failure  count  (--sort  score|name|fails|duration):
 
     flakyguard  run1.xml  run2.xml  run3.xml  --top  10  --sort  fails
   
-### Save a report to a file
+### Allure results
 
-Use `--output PATH` with `--json`, `--csv`, or `--markdown`. Without it,
-these formats still go to standard output.
+Pass one results directory per run, in run order. You can also pass individual
+[`*-result.json` files](https://allurereport.org/docs/how-it-works-test-result-file/).
 
 ```bash
-flakyguard run1.xml run2.xml run3.xml --json --output flaky-report.json
+flakyguard run1/allure-results run2/allure-results run3/allure-results --json
 ```
 
-The output file is overwritten if it already exists. CI gate exit codes are
-unchanged.
+FlakyGuard groups tests by `fullName` (falling back to `name`). Parameterized
+cases get a short hash of their non-excluded parameters so different inputs
+stay separate without printing parameter values. `broken` counts as failed.
+`unknown` and missing statuses count as skipped. Durations come from `stop`
+minus `start` in milliseconds, converted to seconds.
 
 ### CTRF export
 
@@ -87,8 +91,9 @@ input report; durations are in milliseconds and unavailable run timestamps
 are zero. Two separate runs are not retries of the same test. The comparison
 across all input reports is in `results.extra["flakyguard.history"]`. Its
 `tests` use the same score and failure filters as `--json`; the standard
-last-run results stay unfiltered. If passing a directory, its XML files are
-processed in filename order. CI gate flags still use the cross-run comparison.
+last-run results stay unfiltered. In a directory, XML reports are processed
+in filename order, followed by all Allure results as one report. CI gate
+flags still use the cross-run comparison.
 
 ### CI gate
 
@@ -179,7 +184,10 @@ consistently, the saved pytest exit code still fails the job.
         exit "$result"
 ```
 
-You can also pass a directory, for example `flakyguard reports/`. Each `*.xml` file directly inside it counts as one run. Subdirectories are skipped. You can mix directories and individual report paths.
+You can mix directories and individual report paths. Each `*.xml` report
+directly inside a directory counts as one run. If Allure results are present,
+FlakyGuard ignores `environment.xml` and `*-attachment.xml`. Subdirectories
+are skipped.
 
 ### JSON output
 
@@ -206,6 +214,31 @@ flakyguard reports/*.xml --html report.html
 Open the report in a browser or keep the file as a CI artifact. It needs no
 external assets and includes every matching flaky test, highest score first.
 `--min-score` and `--fail-on-flaky` still apply.
+
+### pre-commit
+
+Add this to `.pre-commit-config.yaml`. Replace the placeholder with a commit
+or release tag that contains `.pre-commit-hooks.yaml`; `v0.2.0` does not
+include the hook.
+
+```yaml
+repos:
+  - repo: https://github.com/karthik1219/flakyguard
+    rev: <commit-or-tag-containing-the-hook>
+    hooks:
+      - id: flakyguard
+        stages: [manual]
+```
+
+After generating at least three XML reports from repeated runs of the same
+suite, pass them all to the hook, even if they are not staged:
+
+```bash
+pre-commit run flakyguard --hook-stage manual --verbose --files reports/run1.xml reports/run2.xml reports/run3.xml
+```
+
+The hook reports flaky tests without failing by default. To fail when it finds
+one, add `args: [--fail-on-flaky]` under the hook entry.
 
 ### Options
 
@@ -244,6 +277,10 @@ scores 1.0, but still needs a third attempt to meet the default threshold.
 Try `flakyguard examples/testng-retries.xml --min-runs 2` to see `CheckoutTest::pay`
 flagged while `CheckoutTest::refund` (two failed attempts) stays off the list.
 
+FlakyGuard warns on stderr when a tracked test appears in every input report
+and all its results are skips. The warning leaves the report and exit status
+unchanged.
+
 ## Roadmap
 
 - [ ] Quarantine list export (TestNG suite XML / pytest markers)
@@ -263,3 +300,7 @@ Good-first-issues are open — please take one at a time so more people can cont
 ## License
 
 MIT
+
+Save the default table with `flakyguard reports/*.xml --output report.txt`, or add
+`--json`, `--csv`, or `--markdown` to select a format. The report goes to the file
+and a confirmation goes to stderr; the standard output stays empty.

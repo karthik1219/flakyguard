@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -92,8 +95,63 @@ def parse_testng_xml(path: str) -> list[TestResult]:
     return results
 
 
+class AllureParseError(ValueError):
+    """An invalid Allure result, including the filename within its run."""
+
+
+def _allure_result(data: dict) -> TestResult:
+    if not isinstance(data, dict):
+        raise ValueError("expected a test result object")
+    name = data.get("fullName") or data.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("expected a test name")
+
+    # analyze() groups by name. Distinguish parameter sets without printing
+    # potentially hidden values or depending on their order in the report.
+    params = []
+    for param in data.get("parameters") or []:
+        if not isinstance(param, dict) or "name" not in param or "value" not in param:
+            raise ValueError("expected a parameter name and value")
+        if not param.get("excluded"):
+            params.append((param["name"], param["value"]))
+    if params:
+        key = json.dumps(sorted(params)).encode()
+        name += f"[{hashlib.sha256(key).hexdigest()[:12]}]"
+
+    status = data.get("status")
+    if status == "broken":
+        status = "failed"
+    elif status in ("unknown", None):
+        status = "skipped"
+    elif status not in ("passed", "failed", "skipped"):
+        raise ValueError("invalid test status")
+
+    start, stop = data.get("start"), data.get("stop")
+    duration = 0.0
+    if type(start) is int and type(stop) is int and stop >= start:
+        duration = (stop - start) / 1000
+    return TestResult(name, status, duration)
+
+
+def parse_allure_json(path: str) -> list[TestResult]:
+    """Read one Allure result file or a directory of results from one run."""
+    source = Path(path)
+    files = [source]
+    if source.is_dir():
+        files = sorted(p for p in source.glob("*-result.json") if p.is_file())
+    results = []
+    for file in files:
+        try:
+            results.append(_allure_result(json.loads(file.read_bytes())))
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise AllureParseError(f"{file}: {exc}") from exc
+    return results
+
+
 def parse_report(path: str) -> list[TestResult]:
-    """Auto-detect JUnit vs TestNG by root element."""
+    """Recognize Allure result paths, then detect JUnit vs TestNG by XML root."""
+    if str(path).endswith("-result.json") or Path(path).is_dir():
+        return parse_allure_json(path)
     root_tag = ""
     with open(path, "rb") as fh:
         for _, elem in ET.iterparse(fh, events=("start",)):
@@ -144,3 +202,27 @@ def analyze(results: list[TestResult], min_runs: int = 3) -> list[dict]:
             }
         )
     return sorted(report, key=lambda d: (-d["flake_score"], -d["fails"], d["name"]))
+
+
+def explain_flaky_test(row: dict, total_reports: int = 0) -> str:
+    """Return a plain wording explanation of why a test was flagged flaky and its score calculation inputs."""
+    passes = row["passes"]
+    fails = row["fails"]
+    runs = row["runs"]
+    score = row["flake_score"]
+    p = passes / runs if runs > 0 else 0.0
+
+    reports_info = f" across {total_reports} report(s)" if total_reports > 0 else ""
+    lines = [
+        f"  Explanation for {row['name']}:",
+        f"    • Pass count: {passes} | Fail count: {fails} | Total runs seen: {runs}{reports_info}",
+        f"    • Score calculation inputs: pass_rate (p) = {passes}/{runs} = {p:.4f}",
+        f"    • Flaky score formula: Shannon entropy -(p * log2(p) + (1 - p) * log2(1 - p)) = {score:.4f}",
+    ]
+    if row.get("flaky"):
+        lines.append(
+            f"    • Reason: Flagged flaky because test has both passes ({passes}) and fails ({fails}) across {runs} runs."
+        )
+    else:
+        lines.append("    • Reason: Not flagged as flaky.")
+    return "\n".join(lines)

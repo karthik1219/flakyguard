@@ -1,20 +1,27 @@
-from __future__ import annotations
-
 import argparse
 import csv
 import json
-import io
-import re
+from io import StringIO
 import math
+import os
+import re
 import sys
-from pathlib import Path
-from importlib.metadata import PackageNotFoundError, version
 import xml.etree.ElementTree as ET
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import TestResult, analyze, parse_report
+from .core import TestResult, analyze, explain_flaky_test, parse_report
+from .core import AllureParseError, TestResult, analyze, parse_report
 from .html_report import render_report
+
+
+def colorize(text: str, color_code: str, use_color: bool) -> str:
+    """Format text with ANSI color code unless color is disabled."""
+    if not use_color:
+        return text
+    return f"\033[{color_code}m{text}\033[0m"
 
 
 def render_markdown(flaky: list[dict]) -> str:
@@ -80,7 +87,7 @@ def render_ctrf(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
-        description="Find flaky tests by comparing JUnit/TestNG XML reports from repeated runs.",
+        description="Find flaky tests by comparing JUnit/TestNG XML or Allure JSON from repeated runs.",
     )
     try:
         package_version = version("flakyguard")
@@ -88,7 +95,10 @@ def main(argv: list[str] | None = None) -> int:
         from . import __version__ as package_version
 
     parser.add_argument("--version", action="version", version=f"%(prog)s {package_version}")
-    parser.add_argument("reports", nargs="+", help="JUnit or TestNG XML reports, one per run (use - once for stdin)")
+    parser.add_argument(
+        "reports", nargs="+",
+        help="XML reports, Allure *-result.json files or directories (use - once for XML stdin)",
+    )
     parser.add_argument("--min-runs", type=int, default=3, help="minimum runs before a test can be called flaky (default 3)")
     parser.add_argument(
         "--min-score",
@@ -125,8 +135,8 @@ def main(argv: list[str] | None = None) -> int:
     output.add_argument("--ctrf", action="store_true", help="output CTRF JSON for the last input report")
     output.add_argument("--markdown", action="store_true", help="output matching flaky tests as a Markdown table")
     parser.add_argument(
-        "--output", type=Path, metavar="PATH",
-        help="write JSON, CSV, or Markdown output to a file instead of stdout",
+        "--output", type=Path, metavar="FILE",
+        help="write the table, JSON, CSV, or Markdown report to FILE",
     )
     parser.add_argument("--fail-on-flaky", action="store_true", help="exit 1 if any flaky test is found (for CI gates)")
     parser.add_argument(
@@ -145,9 +155,19 @@ def main(argv: list[str] | None = None) -> int:
         "--sort", choices=("score", "name", "fails", "duration"), default="score",
         help="table order: highest score (default), alphabetical name, most failures, or slowest average duration",
     )
+    parser.add_argument(
+        "--explain",
+        action="store_true",
+        help="show plain-text explanation of inputs and score calculation for flagged flaky tests",
+    )
+    parser.add_argument(
+        "--no-color",
+        action="store_true",
+        help="disable ANSI color formatting in terminal output",
+    )
     args = parser.parse_args(argv)
-    if args.output is not None and not (args.json or args.csv or args.markdown):
-        parser.error("--output requires --json, --csv, or --markdown")
+    if args.output is not None and (args.html is not None or args.ctrf):
+        parser.error("--output cannot be combined with --html or --ctrf")
     if not 0 <= args.min_score <= 1:
         parser.error("--min-score must be between 0 and 1")
     if args.min_fails is not None and args.min_fails < 1:
@@ -170,14 +190,22 @@ def main(argv: list[str] | None = None) -> int:
         directory = Path(argument)
         if directory.is_dir():
             files = sorted(path for path in directory.glob("*.xml") if path.is_file())
+            # Allure writes one file per test, so a results directory is one run.
+            if any(p.is_file() for p in directory.glob("*-result.json")):
+                # XML attachments and environment metadata are not test reports.
+                files = [
+                    p for p in files if p.name != "environment.xml" and not p.name.endswith("-attachment.xml")
+                ]
+                files.append(directory)
             if not files:
-                parser.error(f"No XML reports found in {directory}")
+                parser.error(f"No XML reports found in {directory} and no Allure *-result.json files")
             reports.extend(str(path) for path in files)
         else:
             reports.append(argument)
 
     results = []
     last_run = []
+    skipped_in_all: set[str] | None = None
     for path in reports:
         try:
             if path == "-":
@@ -188,15 +216,16 @@ def main(argv: list[str] | None = None) -> int:
                     with report_path.open("wb") as target:
                         copyfileobj(sys.stdin.buffer, target)
                     last_run = parse_report(str(report_path))
-                    results.extend(last_run)
             else:
                 last_run = parse_report(path)
-                results.extend(last_run)
         except FileNotFoundError:
             print(f"error: report file not found: {path}", file=sys.stderr)
             return 2
         except IsADirectoryError:
             print(f"error: report path is a directory, not a file: {path}", file=sys.stderr)
+            return 2
+        except AllureParseError as exc:
+            print(f"error: could not parse Allure result {exc}", file=sys.stderr)
             return 2
         except ET.ParseError as exc:
             print(f"error: could not parse XML report {path}: {exc}", file=sys.stderr)
@@ -204,6 +233,12 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"error: could not read report {path}: {exc.strerror or exc}", file=sys.stderr)
             return 2
+        results.extend(last_run)
+        skipped = {result.name for result in last_run if result.status == "skipped"}
+        if skipped_in_all is None:
+            skipped_in_all = skipped
+        else:
+            skipped_in_all.intersection_update(skipped)
 
     if args.include or args.exclude:
         results = [
@@ -213,6 +248,12 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = analyze(results, min_runs=args.min_runs)
+    always_skipped = sorted(
+        row["name"] for row in report
+        if skipped_in_all and row["name"] in skipped_in_all and row["runs"] == 0
+    )
+    for name in always_skipped:
+        print(f"warning: {name!r} was skipped in all {len(reports)} reports", file=sys.stderr)
     matching = [
         r
         for r in report
@@ -221,27 +262,38 @@ def main(argv: list[str] | None = None) -> int:
     ]
     flaky = [r for r in matching if r["flaky"]]
 
-    if args.csv or args.markdown or args.json:
-        if args.csv:
-            buffer = io.StringIO(newline="")
-            writer = csv.writer(buffer, lineterminator="\n")
-            fields = ("flake_score", "passes", "fails", "skips", "runs")
-            writer.writerow((*fields, "test"))
-            for row in flaky:
-                writer.writerow([row[field] for field in fields] + [row["name"]])
-            content = buffer.getvalue()
-        elif args.markdown:
-            content = render_markdown(flaky) + "\n"
-        else:
-            content = json.dumps({"flaky": flaky, "all": matching}, indent=2) + "\n"
-        if args.output is None:
-            print(content, end="")
-        else:
-            try:
-                args.output.write_text(content, encoding="utf-8", newline="")
-            except OSError as exc:
-                print(f"error: could not write report {args.output}: {exc.strerror or exc}", file=sys.stderr)
-                return 2
+    no_color = args.no_color or bool(os.getenv("NO_COLOR"))
+    report_buffer = StringIO(newline="") if args.output is not None else None
+    stream = report_buffer if report_buffer is not None else sys.stdout
+    use_color = not no_color and stream.isatty()
+
+    if args.csv:
+        writer = csv.writer(stream, lineterminator="\n")
+        fields = ("flake_score", "passes", "fails", "skips", "runs")
+        writer.writerow((*fields, "test"))
+        for row in flaky:
+            writer.writerow([row[field] for field in fields] + [row["name"]])
+    elif args.markdown:
+        print(render_markdown(flaky), file=stream)
+    elif args.json:
+        if args.explain:
+            for r in matching:
+                p = r["passes"] / r["runs"] if r["runs"] > 0 else 0.0
+                r["explanation"] = {
+                    "passes": r["passes"],
+                    "fails": r["fails"],
+                    "runs": r["runs"],
+                    "pass_rate": round(p, 4),
+                    "inputs": f"passes={r['passes']}, fails={r['fails']}, runs={r['runs']}",
+                    "flake_score": r["flake_score"],
+                    "reason": (
+                        f"Flagged flaky because test has both passes ({r['passes']}) "
+                        f"and fails ({r['fails']}) across {r['runs']} runs"
+                        if r["flaky"]
+                        else "Not flagged as flaky"
+                    ),
+                }
+        print(json.dumps({"flaky": flaky, "all": matching}, indent=2), file=stream)
     elif args.ctrf:
         print(render_ctrf(last_run, matching, len(reports), package_version))
     elif args.html is not None:
@@ -254,9 +306,10 @@ def main(argv: list[str] | None = None) -> int:
         table_rows = matching if args.show_all else flaky
         shown = table_rows if args.top is None else table_rows[: args.top]
         if not table_rows:
-            print(f"No flaky tests found across {len(reports)} report(s).")
+            print(f"No flaky tests found across {len(reports)} report(s).", file=stream)
         else:
-            print(f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST")
+            header = f"{'FLAKE':<7}{'PASS':<6}{'FAIL':<6}{'AVG':<9}TEST"
+            print(colorize(header, "1", use_color), file=stream)
             if args.sort == "name":
                 shown.sort(key=lambda row: row["name"])
             elif args.sort == "fails":
@@ -265,15 +318,27 @@ def main(argv: list[str] | None = None) -> int:
                 shown.sort(key=lambda row: row["avg_duration"], reverse=True)
             for r in shown:
                 duration = f"{r['avg_duration']:.2f}s"
-                print(f"{r['flake_score']:<7}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}")
+                score_str = f"{r['flake_score']:<7}"
+                colored_score = colorize(score_str, "31" if r["flaky"] else "32", use_color)
+                print(f"{colored_score}{r['passes']:<6}{r['fails']:<6}{duration:<9}{r['name']}", file=stream)
+                if args.explain:
+                    print(explain_flaky_test(r, len(reports)), file=stream)
             if len(shown) < len(table_rows):
                 print(
                     f"\nShowing top {len(shown)} of {len(table_rows)} "
                     f"{'tracked' if args.show_all else 'flaky'} test(s) "
-                    f"out of {len(report)} tracked."
+                    f"out of {len(report)} tracked.", file=stream
                 )
             else:
-                print(f"\n{len(flaky)} flaky test(s) out of {len(report)} tracked.")
+                print(f"\n{len(flaky)} flaky test(s) out of {len(report)} tracked.", file=stream)
+
+    if report_buffer is not None:
+        try:
+            args.output.write_text(report_buffer.getvalue(), encoding="utf-8", newline="")
+        except OSError as exc:
+            print(f"error: could not write report {args.output}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+        print(f"Wrote report to {args.output}", file=sys.stderr)
 
     if args.fail_on_flaky and flaky:
         return 1

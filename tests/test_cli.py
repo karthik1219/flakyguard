@@ -52,6 +52,27 @@ def write_reports(tmp_path):
     return paths
 
 
+def test_warns_only_when_a_test_is_skipped_in_every_report(tmp_path, capsys):
+    always = '<testcase name="always"><skipped/></testcase>'
+    sometimes = '<testcase name="sometimes"><skipped/></testcase>'
+    missing = '<testcase name="missing"><skipped/></testcase>'
+    first = tmp_path / "first.xml"
+    second = tmp_path / "second.xml"
+    first.write_text(f"<testsuite>{always}{sometimes}{missing}{missing}</testsuite>")
+    second.write_text(f'<testsuite>{always}<testcase name="sometimes"/></testsuite>')
+
+    assert main([str(first), str(second), "--json", "--fail-on-flaky"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["flaky"] == []
+    assert "always" in captured.err
+    assert "skipped in all 2 reports" in captured.err
+    assert "sometimes" not in captured.err
+    assert "missing" not in captured.err
+
+    assert main([str(first), str(second), "--exclude", "^always$"]) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_table_shows_average_seconds_without_changing_json(monkeypatch, capsys):
     records = [TestResult("slow", "failed", 1.234)] + [TestResult("slow", "passed", 1.234)] * 2
     monkeypatch.setattr("flakyguard.cli.parse_report", lambda path: records)
@@ -534,16 +555,64 @@ def test_ctrf_conflicts_with_json(capsys):
     assert "not allowed with argument --json" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("flag", ["--json", "--csv", "--markdown"])
-def test_output_file_matches_standard_output(tmp_path, capsys, flag):
+def test_explain_flag_table_and_json_output(tmp_path, capsys):
+    r1 = tmp_path / "r1.xml"
+    r2 = tmp_path / "r2.xml"
+    r3 = tmp_path / "r3.xml"
+
+    r1.write_text('<testsuite><testcase name="testA" time="0.1"><failure/></testcase></testsuite>')
+    r2.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+    r3.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+
+    # Table output with --explain
+    assert main([str(r1), str(r2), str(r3), "--explain", "--no-color"]) == 0
+    out = capsys.readouterr().out
+    assert "Explanation for testA:" in out
+    assert "Pass count: 2 | Fail count: 1 | Total runs seen: 3" in out
+    assert "Score calculation inputs:" in out
+    assert "Flaky score formula:" in out
+
+    # JSON output with --explain
+    assert main([str(r1), str(r2), str(r3), "--json", "--explain"]) == 0
+    json_out = json.loads(capsys.readouterr().out)
+    assert len(json_out["flaky"]) == 1
+    exp = json_out["flaky"][0]["explanation"]
+    assert exp["passes"] == 2
+    assert exp["fails"] == 1
+    assert exp["runs"] == 3
+
+
+def test_no_color_flag_and_env_var(tmp_path, capsys, monkeypatch):
+    r1 = tmp_path / "r1.xml"
+    r2 = tmp_path / "r2.xml"
+    r3 = tmp_path / "r3.xml"
+
+    r1.write_text('<testsuite><testcase name="testA" time="0.1"><failure/></testcase></testsuite>')
+    r2.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+    r3.write_text('<testsuite><testcase name="testA" time="0.1"/></testsuite>')
+
+    # --no-color flag
+    assert main([str(r1), str(r2), str(r3), "--no-color"]) == 0
+    out_flag = capsys.readouterr().out
+    assert "\033[" not in out_flag
+
+    # NO_COLOR environment variable
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert main([str(r1), str(r2), str(r3)]) == 0
+    out_env = capsys.readouterr().out
+    assert "\033[" not in out_env
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"], ["--csv"], ["--markdown"], ["--show-all", "--top", "1", "--explain"], ["--json", "--explain"]])
+def test_output_file_matches_standard_output(tmp_path, capsys, flags):
     paths = write_reports(tmp_path)
     target = tmp_path / "report"
-    assert main([*paths, flag]) == 0
+    assert main([*paths, *flags]) == 0
     expected = capsys.readouterr().out
     assert expected
-    assert main([*paths, flag, "--output", str(target)]) == 0
+    assert main([*paths, *flags, "--output", str(target)]) == 0
     assert target.read_bytes() == expected.encode("utf-8")
-    assert capsys.readouterr() == ("", "")
+    assert capsys.readouterr() == ("", f"Wrote report to {target}\n")
 
 
 def test_output_file_preserves_gate_status(tmp_path, capsys):
@@ -551,7 +620,7 @@ def test_output_file_preserves_gate_status(tmp_path, capsys):
     target = tmp_path / "report.json"
     assert main([*paths, "--json", "--output", str(target), "--fail-on-flaky"]) == 1
     assert json.loads(target.read_text(encoding="utf-8"))["flaky"]
-    assert capsys.readouterr() == ("", "")
+    assert capsys.readouterr() == ("", f"Wrote report to {target}\n")
 
 
 def test_output_file_reports_write_failure(tmp_path, capsys):
