@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from statistics import median
 import zipfile
 
 
@@ -329,6 +330,54 @@ def parse_report(path: str) -> list[TestResult]:
         return parse_zip_reports(path)
     with _open_report(path) as fh:
         return _parse_xml_stream(fh)
+
+
+# Compare independent report samples rather than individual attempts. Missing,
+# invalid and failed timings cannot establish a change in passing-test speed.
+def report_durations(results: list[TestResult]) -> dict[str, float]:
+    by_name: dict[str, list[float]] = defaultdict(list)
+    for result in results:
+        if (
+            result.status == "passed"
+            and not result.retried
+            and math.isfinite(result.duration)
+            and result.duration > 0
+        ):
+            by_name[result.name].append(result.duration)
+    return {name: median(times) for name, times in by_name.items()}
+
+
+def duration_regressions(samples: list[dict[str, float]]) -> dict[str, dict[str, float]]:
+    """More than 50% median slowdown, with two real timings in each half.
+
+    Ignore the middle report when the report count is odd. The recent median
+    also needs to reach 0.1 seconds; timing noise in very short tests is not
+    useful as a slowdown warning.
+    """
+    half = len(samples) // 2
+    if half < 2:
+        return {}
+    baseline: dict[str, list[float]] = defaultdict(list)
+    recent: dict[str, list[float]] = defaultdict(list)
+    for target, group in ((baseline, samples[:half]), (recent, samples[-half:])):
+        for report in group:
+            for name, seconds in report.items():
+                target[name].append(seconds)
+    regressions = {}
+    for name in baseline.keys() & recent.keys():
+        if len(baseline[name]) < 2 or len(recent[name]) < 2:
+            continue
+        old, new = median(baseline[name]), median(recent[name])
+        threshold = 1.5 * old
+        if (
+            math.isfinite(old) and math.isfinite(new)
+            and new >= 0.1
+            and new > threshold
+            # E.g. 0.30 -> 0.45 is exactly +50%, despite binary rounding.
+            and not math.isclose(new, threshold, rel_tol=1e-12)
+        ):
+            regressions[name] = {"baseline_median": old, "recent_median": new}
+    return regressions
 
 
 def flake_score(passes: int, fails: int) -> float:

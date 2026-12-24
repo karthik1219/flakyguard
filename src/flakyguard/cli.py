@@ -15,8 +15,10 @@ from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import TestResult, analyze, explain_flaky_test, parse_report
-from .core import AllureParseError, TestResult, analyze, parse_report
+from .core import (
+    AllureParseError, TestResult, analyze, duration_regressions, explain_flaky_test,
+    parse_report, report_durations,
+)
 from .config import ConfigError, load_config
 from .html_report import render_report
 
@@ -367,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     results = []
+    durations = []
     last_run = []
     skipped_in_all: set[str] | None = None
     for path in reports:
@@ -400,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not read report {path}: {exc}", file=sys.stderr)
             return 2
         results.extend(last_run)
+        durations.append(report_durations(last_run))
         skipped = {result.name for result in last_run if result.status == "skipped"}
         if skipped_in_all is None:
             skipped_in_all = skipped
@@ -414,6 +418,10 @@ def main(argv: list[str] | None = None) -> int:
         ]
 
     report = analyze(results, min_runs=args.min_runs)
+    regressions = duration_regressions(durations)
+    for row in report:
+        if row["name"] in regressions:
+            row["duration_regression"] = regressions[row["name"]]
     always_skipped = sorted(
         row["name"] for row in report
         if skipped_in_all and row["name"] in skipped_in_all and row["runs"] == 0
@@ -519,6 +527,21 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 print(f"{len(flaky)} flaky test(s) out of {len(report)} tracked.", file=stream)
+
+    # Timing warnings remain separate from flaky membership and the exit gate.
+    # Preserve the existing strictly flaky CSV and quiet output contracts.
+    if not (args.csv or args.json or args.ctrf or args.html or args.markdown or args.quiet):
+        slowing = sorted(
+            (row for row in matching if "duration_regression" in row),
+            key=lambda row: row["name"],
+        )
+        if slowing:
+            print("\nDuration regressions (median passing duration):", file=stream)
+            for row in slowing:
+                timing = row["duration_regression"]
+                name = row["name"].replace("\r", " ").replace("\n", " ")
+                print(f"  {name}: {timing['baseline_median']:.2f}s -> "
+                      f"{timing['recent_median']:.2f}s", file=stream)
 
     if report_buffer is not None:
         try:
