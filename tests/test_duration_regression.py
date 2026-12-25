@@ -1,6 +1,7 @@
 import json
 
 from flakyguard.cli import main
+from flakyguard.core import parse_report, report_durations
 
 
 def reports(tmp_path, rows):
@@ -98,3 +99,75 @@ def test_odd_middle_and_nonpassing_measurements_are_ignored(tmp_path, capsys):
 
     assert main([*paths, "--quiet"]) == 0
     assert "Duration regressions" not in capsys.readouterr().out
+
+
+def test_surefire_retry_timings_do_not_change_duration_samples_or_flaky_gate(tmp_path, capsys):
+    paths = reports(tmp_path, [
+        {"stable_retry": 1, "slowing_retry": 1, "exhausted": 1},
+        {"stable_retry": 1, "slowing_retry": 1, "exhausted": 1},
+    ])
+    for index, (failure, rerun) in enumerate(
+        [("failure", "rerunFailure"), ("error", "rerunError")], start=2
+    ):
+        path = tmp_path / f"run-{index}.xml"
+        path.write_text(f"""<testsuite xmlns="urn:maven:surefire">
+            <testcase name="stable_retry" time="1">
+                <flakyFailure time="100"/><flakyError time="200"/>
+            </testcase>
+            <testcase name="slowing_retry" time="2">
+                <flakyFailure time="400"/><flakyError time="800"/>
+            </testcase>
+            <testcase name="exhausted" time="100">
+                <{failure}/><{rerun} time="500"/>
+            </testcase>
+        </testsuite>""", encoding="utf-8")
+        paths.append(str(path))
+        # Surefire stores the final successful run's time on the testcase;
+        # only the failed retry children (and exhausted cases) are excluded.
+        assert report_durations(parse_report(str(path))) == {
+            "stable_retry": 1.0, "slowing_retry": 2.0,
+        }
+
+    assert main([*paths, "--json", "--fail-on-flaky"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["name"]: row for row in payload["all"]}
+    assert {row["name"] for row in payload["flaky"]} == set(rows)
+    assert rows["slowing_retry"]["duration_regression"] == {
+        "baseline_median": 1.0, "recent_median": 2.0,
+    }
+    assert "duration_regression" not in rows["stable_retry"]
+    assert "duration_regression" not in rows["exhausted"]
+    for name in ("stable_retry", "slowing_retry"):
+        row = rows[name]
+        assert (row["passes"], row["fails"], row["retries"], row["runs"]) == (4, 4, 4, 8)
+    row = rows["exhausted"]
+    assert (row["passes"], row["fails"], row["retries"], row["runs"]) == (2, 4, 2, 6)
+
+    assert main([*paths, "--fail-on-flaky"]) == 1
+    warnings = capsys.readouterr().out.split("Duration regressions (median passing duration):")[1]
+    assert "slowing_retry: 1.00s -> 2.00s" in warnings
+    assert "stable_retry" not in warnings
+    assert "exhausted" not in warnings
+
+
+def test_retry_marked_passing_timings_are_excluded(tmp_path, capsys):
+    paths = []
+    for index in range(4):
+        retry = (
+            '<test-method name="test" status="PASS" duration-ms="100000" retried="true"/>'
+            if index >= 2 else ""
+        )
+        path = tmp_path / f"testng-{index}.xml"
+        path.write_text(f"""<testng-results><suite><test><class name="Test">
+            {retry}
+            <test-method name="test" status="PASS" duration-ms="1000"/>
+        </class></test></suite></testng-results>""", encoding="utf-8")
+        paths.append(str(path))
+        assert report_durations(parse_report(str(path))) == {"Test::test": 1.0}
+
+    assert main([*paths, "--json", "--fail-on-flaky"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["flaky"] == []
+    row = payload["all"][0]
+    assert row["name"] == "Test::test"
+    assert "duration_regression" not in row

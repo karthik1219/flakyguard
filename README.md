@@ -28,6 +28,22 @@ pip install -e .
 flakyguard examples/run1.xml examples/run2.xml examples/run3.xml examples/run4.xml examples/run5.xml
 ```
 
+### Docker
+
+Build the image from the repository root and mount the reports read-only:
+
+```bash
+docker build -t flakyguard:local .
+docker run --rm -v "$PWD/examples:/reports:ro" flakyguard:local \
+  run1.xml run2.xml run3.xml run4.xml run5.xml
+```
+
+The CLI is the image entry point; use its usual options, such as
+`--json` or `--fail-on-flaky`. With no arguments the container prints help.
+Relative paths are resolved in `/reports`. The container runs as a non-root
+user. To save a report in a host-mounted directory, provide a writable mount
+and, if necessary, use Docker's `--user` option with your host UID/GID.
+
 ## Usage
 
 Pass reports from several runs of the same suite.
@@ -138,6 +154,8 @@ middle report is ignored for odd counts). Each half needs at least two
 reports with a positive, finite passing duration; failed and skipped attempts,
 missing or invalid durations and retry-marked attempts are ignored. Multiple
 passing timings in one report are reduced to a single median for that report.
+For Surefire reruns, the final successful testcase duration is a valid sample;
+the failed retry children are not.
 The recent median must be at least 0.1 seconds, so tiny timing changes do not
 create noisy warnings.
 
@@ -192,11 +210,51 @@ environment variable yourself.
 
 #### Jenkins
 
-Use `stash` / `unstash` (or `copyArtifacts`) to gather XML reports across runs into `reports/`, then run:
+Add this `Jenkinsfile` to the root of the FlakyGuard checkout (or adapt it to
+your own pytest project). The Jenkins agent needs a POSIX shell, Python 3.10+
+with `venv`, and the ability to install Python packages. The job runs the
+same suite three times so each run produces its own JUnit XML report. It
+compares the reports even when an individual test run fails.
 
-```bash
-flakyguard reports/*.xml --fail-on-flaky
+```groovy
+pipeline {
+    agent any
+    stages {
+        stage('Flaky test gate') {
+            steps {
+                sh '''
+                    set -eu
+                    python3 -m venv .venv
+                    .venv/bin/python -m pip install . pytest
+                    mkdir -p reports
+                    result=0
+                    for run in 1 2 3; do
+                        report="reports/run-$run.xml"
+                        rm -f "$report"
+                        .venv/bin/python -m pytest --junitxml="$report" || result=$?
+                    done
+                    .venv/bin/flakyguard reports/run-1.xml reports/run-2.xml reports/run-3.xml --fail-on-flaky || exit $?
+                    exit "$result"
+                '''
+            }
+        }
+    }
+    post {
+        always {
+            archiveArtifacts artifacts: 'reports/run-*.xml', allowEmptyArchive: true
+        }
+    }
+}
 ```
+
+FlakyGuard exits nonzero if it detects flaky tests or cannot read a required
+report. The saved pytest exit code also fails the build for consistently
+failing tests. Jenkins archives the generated XML reports even when the gate
+fails, so you can inspect them later. For an existing Jenkins test pipeline,
+replace the pytest command with your own JUnit-compatible test runner and
+install FlakyGuard from your chosen package source. Alternatively, use
+`stash` / `unstash` (or `copyArtifacts`) to collect reports from separate
+runs and invoke the same gate on the collected XML files.
 
 #### GitLab CI
 
@@ -408,6 +466,11 @@ configuration methods are ignored. A failure followed by a successful retry
 scores 1.0, but still needs a third attempt to meet the default threshold.
 Try `flakyguard examples/testng-retries.xml --min-runs 2` to see `CheckoutTest::pay`
 flagged while `CheckoutTest::refund` (two failed attempts) stays off the list.
+
+Maven Surefire reports generated with `rerunFailingTestsCount` work the same
+way: `<flakyFailure>` / `<flakyError>` children add failed retry attempts before
+the passing run (and `<rerunFailure>` / `<rerunError>` record failed reruns).
+Try `flakyguard examples/surefire-reruns.xml --min-runs 2`.
 
 FlakyGuard warns on stderr when a tracked test appears in every input report
 and all its results are skips. The warning leaves the report and exit status
