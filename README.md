@@ -145,6 +145,27 @@ last-run results stay unfiltered. In a directory, XML and TRX reports are
 processed in filename order, followed by all Allure results as one report.
 CI gate flags still use the cross-run comparison.
 
+### Duration regressions
+
+The default text report also highlights tests whose median passing duration
+has increased by **more than 50%**. Compare reports in chronological order:
+the first half is the baseline, the last half is the recent window (the
+middle report is ignored for odd counts). Each half needs at least two
+reports with a positive, finite passing duration; failed and skipped attempts,
+missing or invalid durations and retry-marked attempts are ignored. Multiple
+passing timings in one report are reduced to a single median for that report.
+For Surefire reruns, the final successful testcase duration is a valid sample;
+the failed retry children are not.
+The recent median must be at least 0.1 seconds, so tiny timing changes do not
+create noisy warnings.
+
+JSON output includes a `duration_regression` object with `baseline_median`
+and `recent_median` in seconds on affected rows. Existing name, score and
+failure-count filters apply, and the text section is separate from the
+`--top` flaky table. This is a diagnostic, not flakiness: it never changes the
+flaky-test count or exit code. Quiet, CSV, Markdown, HTML and CTRF reports
+keep their existing output behavior.
+
 ### CI gate
 
 Fail the build when flakiness crosses your line:
