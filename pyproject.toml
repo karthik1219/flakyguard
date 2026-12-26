@@ -26,3 +26,8 @@ Homepage = "https://github.com/karthik1219/flakyguard"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/flakyguard"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+# Long lines are fine here; there is no formatter in this project.
+ignore = ["E501"]

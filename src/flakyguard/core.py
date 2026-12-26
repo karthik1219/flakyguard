@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 import gzip
 import hashlib
 import json
 import math
 import re
 import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from statistics import median
-import zipfile
 
 
 @dataclass(frozen=True)

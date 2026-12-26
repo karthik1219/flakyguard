@@ -8,8 +8,9 @@ Thanks for helping make CI trustworthy again.
 git clone https://github.com/karthik1219/flakyguard
 cd flakyguard
 pip install -e .
-pip install pytest
+pip install pytest ruff==0.16.9
 pytest
+ruff check .
 ```
 
 ## Good first contributions

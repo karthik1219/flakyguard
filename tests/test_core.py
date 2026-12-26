@@ -1,6 +1,12 @@
 from pathlib import Path
 
-from flakyguard.core import TestResult, analyze, flake_score, parse_junit_xml, parse_testng_xml
+from flakyguard.core import (
+    TestResult,
+    analyze,
+    flake_score,
+    parse_junit_xml,
+    parse_testng_xml,
+)
 
 JUNIT = """<?xml version="1.0"?>
 <testsuite name="suite">
@@ -101,6 +107,7 @@ def test_analyze_flags_only_mixed_results():
 
 def test_parse_report_streams_large_junit_and_testng_reports(tmp_path, monkeypatch):
     import xml.etree.ElementTree as ET
+
     from flakyguard.core import parse_report
 
     monkeypatch.setattr(
@@ -155,6 +162,7 @@ def test_parse_report_streams_large_junit_and_testng_reports(tmp_path, monkeypat
 
 def test_parse_gzipped_junit_and_testng_reports(tmp_path):
     import gzip
+
     from flakyguard.core import parse_report
 
     junit_gz = tmp_path / "junit.xml.gz"
@@ -173,6 +181,7 @@ def test_parse_gzipped_junit_and_testng_reports(tmp_path):
 def test_parse_zip_archive_junit_testng_and_ignores_non_xml(tmp_path):
     import gzip
     import zipfile
+
     from flakyguard.core import parse_report
 
     archive = tmp_path / "ci-artifacts.zip"
@@ -194,6 +203,7 @@ def test_parse_zip_archive_junit_testng_and_ignores_non_xml(tmp_path):
 
 def test_parse_zip_with_only_non_xml_returns_empty(tmp_path):
     import zipfile
+
     from flakyguard.core import parse_report
 
     archive = tmp_path / "logs.zip"

@@ -1,8 +1,6 @@
 import argparse
 import csv
-from glob import glob
 import json
-from io import StringIO
 import math
 import os
 import re
@@ -10,16 +8,23 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import datetime, timezone
+from glob import glob
 from importlib.metadata import PackageNotFoundError, version
+from io import StringIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 
-from .core import (
-    AllureParseError, TestResult, analyze, duration_regressions, explain_flaky_test,
-    parse_report, report_durations,
-)
 from .config import ConfigError, load_config
+from .core import (
+    AllureParseError,
+    TestResult,
+    analyze,
+    duration_regressions,
+    explain_flaky_test,
+    parse_report,
+    report_durations,
+)
 from .html_report import render_report
 
 
@@ -228,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
         "--history", type=Path, metavar="FILE",
         help="append one JSONL summary to FILE after generating the report",
     )
-  
+
     parser.add_argument(
         "--max-flaky",
         type=int,
