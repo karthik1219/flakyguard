@@ -1,15 +1,14 @@
 import gzip
 import json
-from pathlib import Path
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from flakyguard import parse_nunit_xml
 from flakyguard.cli import main
 from flakyguard.core import TestResult, parse_report
-
 
 SAMPLE = Path(__file__).parents[1] / "examples" / "nunit-report.xml"
 EXPECTED = [

@@ -1,14 +1,13 @@
 """Synthetic MSTest TRX formats; no .NET runtime needed."""
 import gzip
 import json
-from pathlib import Path
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from flakyguard.cli import main
 from flakyguard.core import TestResult, parse_report
-
 
 SAMPLE = Path(__file__).with_name("sample.trx")
 EXPECTED = [

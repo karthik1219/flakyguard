@@ -388,7 +388,8 @@ def test_missing_report_file_is_a_friendly_error(tmp_path, capsys):
 
 
 def test_directory_as_report_is_a_friendly_error(tmp_path, capsys):
-    with pytest.raises(SystemExit) as exc: main([str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        main([str(tmp_path)])
     captured = capsys.readouterr()
     assert "Traceback" not in captured.err
     assert str(tmp_path) in captured.err and exc.value.code == 2
