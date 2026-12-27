@@ -105,3 +105,23 @@ def test_allure_directory_ignores_metadata_and_keeps_xml_reports(tmp_path, capsy
     assert history["reportCount"] == 2
     (row,) = history["tests"]
     assert row["name"] == "pay" and row["flaky"]
+
+
+def test_recursive_directory_keeps_allure_runs_separate(tmp_path, capsys):
+    dirs = []
+    for name, status in (("b", "failed"), ("a", "passed")):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "environment.xml").write_text("not a report")
+        (folder / "file-attachment.xml").write_text("not a report")
+        (folder / "one-result.json").write_text(json.dumps({"name": "pay", "status": status}))
+        (folder / "two-result.json").write_text('{"name":"refund","status":"passed"}')
+        dirs.append(folder)
+
+    assert main([*(str(folder) for folder in sorted(dirs)), "--ctrf", "--min-runs", "2"]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert main([str(tmp_path), "--recursive", "--ctrf", "--min-runs", "2"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == expected
+    history = result["results"]["extra"]["flakyguard.history"]
+    assert history["reportCount"] == 2

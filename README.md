@@ -141,8 +141,10 @@ input report; durations are in milliseconds and unavailable run timestamps
 are zero. Two separate runs are not retries of the same test. The comparison
 across all input reports is in `results.extra["flakyguard.history"]`. Its
 `tests` use the same score and failure filters as `--json`; the standard
-last-run results stay unfiltered. In a directory, XML and TRX reports are
-processed in filename order, followed by all Allure results as one report.
+last-run results stay unfiltered. By default, XML and TRX reports in a
+directory are processed in filename order, followed by all Allure results as
+one report. With `--recursive`, reports are processed in sorted path order,
+with each Allure results directory still treated as one report.
 CI gate flags still use the cross-run comparison.
 
 ### Duration regressions
@@ -304,7 +306,14 @@ consistently, the saved pytest exit code still fails the job.
 You can mix directories and individual report paths. Each XML or TRX report
 directly inside a directory counts as one run. If Allure results are present,
 FlakyGuard ignores `environment.xml` and `*-attachment.xml`. Subdirectories
-are skipped when passing a directory directly.
+are skipped when passing a directory directly unless you add `--recursive`:
+
+```bash
+flakyguard reports/ --recursive --fail-on-flaky
+```
+
+Each report's path is sorted within the supplied directory (including
+subdirectories); each Allure results directory counts as a single run.
 
 To expand filename patterns inside FlakyGuard (including in Windows shells),
 quote the pattern, for example:

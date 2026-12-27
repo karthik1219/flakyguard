@@ -160,6 +160,28 @@ def same_path(left: Path, right: Path) -> bool:
         return False
 
 
+def directory_reports(directory: Path) -> list[Path]:
+    files = sorted(
+        path
+        for path in (
+            *directory.glob("*.xml"),
+            *directory.glob("*.xml.gz"),
+            *directory.glob("*.trx"),
+            *directory.glob("*.trx.gz"),
+            *directory.glob("*.zip"),
+        )
+        if path.is_file()
+    )
+    # Allure writes one file per test, so a results directory is one run.
+    if any(p.is_file() for p in directory.glob("*-result.json")):
+        # XML attachments and environment metadata are not test reports.
+        files = [
+            p for p in files if p.name != "environment.xml" and not p.name.endswith("-attachment.xml")
+        ]
+        files.append(directory)
+    return files
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="flakyguard",
@@ -174,6 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "reports", nargs="+",
         help="XML/TRX reports (.xml, .xml.gz, .trx, .trx.gz, .zip), Allure *-result.json files, directories or glob patterns (use - once for XML stdin)",
+    )
+    parser.add_argument(
+        "--recursive", action="store_true",
+        help="search subdirectories when a directory is passed",
     )
     parser.add_argument("--min-runs", type=int, default=None, help="minimum runs before a test can be called flaky (default 3, or [tool.flakyguard] min_runs)")
     parser.add_argument(
@@ -307,24 +333,14 @@ def main(argv: list[str] | None = None) -> int:
             continue
         directory = Path(argument)
         if directory.is_dir():
-            files = sorted(
-                path
-                for path in (
-                    *directory.glob("*.xml"),
-                    *directory.glob("*.xml.gz"),
-                    *directory.glob("*.trx"),
-                    *directory.glob("*.trx.gz"),
-                    *directory.glob("*.zip"),
+            if args.recursive:
+                files = sorted(
+                    report
+                    for root, _, _ in os.walk(directory)
+                    for report in directory_reports(Path(root))
                 )
-                if path.is_file()
-            )
-            # Allure writes one file per test, so a results directory is one run.
-            if any(p.is_file() for p in directory.glob("*-result.json")):
-                # XML attachments and environment metadata are not test reports.
-                files = [
-                    p for p in files if p.name != "environment.xml" and not p.name.endswith("-attachment.xml")
-                ]
-                files.append(directory)
+            else:
+                files = directory_reports(directory)
             if not files:
                 parser.error(f"No XML reports found in {directory} and no TRX or Allure *-result.json files")
             reports.extend(str(path) for path in files)

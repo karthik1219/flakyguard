@@ -311,6 +311,56 @@ def test_directory_reads_only_immediate_xml_files(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out) == expected
 
 
+def test_recursive_directory_matches_sorted_explicit_reports(tmp_path, capsys):
+    import gzip
+
+    # Create in reverse order, including a compressed nested report.
+    (tmp_path / "z").mkdir()
+    (tmp_path / "a" / "inner").mkdir(parents=True)
+    reports = [
+        tmp_path / "z" / "last.xml",
+        tmp_path / "root.xml",
+        tmp_path / "a" / "inner" / "first.xml.gz",
+    ]
+    for path, body in zip(reports, RUNS):
+        if path.suffix == ".gz":
+            path.write_bytes(gzip.compress(body.encode("utf-8")))
+        else:
+            path.write_text(body, encoding="utf-8")
+    (tmp_path / "a" / "ignored.txt").write_text("not XML")
+
+    # CTRF returns the last input run; duration history also uses input order.
+    assert main([*(str(path) for path in sorted(reports)), "--ctrf"]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    assert main([str(tmp_path), "--recursive", "--ctrf"]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+    assert main([str(tmp_path), "--ctrf"]) == 0
+    history = json.loads(capsys.readouterr().out)["results"]["extra"]["flakyguard.history"]
+    assert history["reportCount"] == 1
+
+
+def test_recursive_directory_only_nested_reports(tmp_path, capsys):
+    folder = tmp_path / "nested"
+    folder.mkdir()
+    write_reports(folder)
+    with pytest.raises(SystemExit) as exc:
+        main([str(tmp_path)])
+    assert exc.value.code == 2
+    assert "No XML reports found" in capsys.readouterr().err
+    assert main([str(tmp_path), "--recursive", "--quiet"]) == 0
+    assert "S::coin" in capsys.readouterr().out
+
+
+def test_recursive_empty_tree_keeps_usage_error(tmp_path, capsys):
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "notes.txt").touch()
+    with pytest.raises(SystemExit) as exc:
+        main([str(tmp_path), "--recursive"])
+    assert exc.value.code == 2
+    assert f"No XML reports found in {tmp_path}" in capsys.readouterr().err
+
+
 def test_directory_and_explicit_file_count_individual_reports(tmp_path, capsys):
     folder = tmp_path / "reports"
     folder.mkdir()
