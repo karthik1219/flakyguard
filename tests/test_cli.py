@@ -949,8 +949,53 @@ def test_badge_is_not_written_on_report_input_error(tmp_path, capsys):
     assert not badge.exists()
 
 
+def test_quarantine_pytest_exports_node_ids_before_top_and_gate(tmp_path, capsys):
+    paths = write_reports(tmp_path)
+    for path in map(Path, paths):
+        text = path.read_text(encoding="utf-8")
+        text = text.replace('classname="S" name="coin"',
+                            'classname="tests.ui.test_cart.TestCart" name="test_buy[red::blue 2.0]"')
+        text = text.replace('classname="S" name="mostly"', 'name="tests/unit_test.py::test_pay"')
+        path.write_text(text, encoding="utf-8")
+
+    target = tmp_path / "quarantine.txt"
+    args = [*paths, "--quarantine-pytest", str(target)]
+    assert main([*args, "--top", "1", "--fail-on-flaky"]) == 1
+    assert target.read_text(encoding="utf-8").splitlines() == [
+        "tests/ui/test_cart.py::TestCart::test_buy[red::blue 2.0]",
+        "tests/unit_test.py::test_pay",
+    ]
+    capsys.readouterr()
+    assert main([*args, "--min-fails", "2", "--json"]) == 0
+    assert target.read_text(encoding="utf-8") == "tests/ui/test_cart.py::TestCart::test_buy[red::blue 2.0]\n"
+    assert json.loads(capsys.readouterr().out)["flaky"][0]["name"].startswith("tests.ui.test_cart.")
+
+
+def test_quarantine_pytest_replaces_stale_list_when_nothing_flakes(tmp_path):
+    target = tmp_path / "quarantine.txt"
+    target.write_text("test_old.py::test_old\n", encoding="utf-8")
+    paths = write_reports(tmp_path)
+    assert main([*paths, "--include", "stable", "--quarantine-pytest", str(target)]) == 0
+    assert target.read_bytes() == b""
+
+
+def test_quarantine_pytest_cannot_overwrite_badge(tmp_path, capsys):
+    target = str(tmp_path / "out")
+    with pytest.raises(SystemExit) as error:
+        main([*write_reports(tmp_path), "--badge-output", target, "--quarantine-pytest", target])
+    assert error.value.code == 2
+    assert "must use a different file" in capsys.readouterr().err
+    assert not Path(target).exists()
+
+
+def test_quarantine_pytest_write_failure_is_reported(tmp_path, capsys):
+    assert main([*write_reports(tmp_path), "--quarantine-pytest", str(tmp_path)]) == 2
+    assert "could not write" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--badge-output", "--quarantine-pytest"])
 @pytest.mark.parametrize("collision", ["xml", "allure", "--output", "--html", "--history", "--baseline", "summary"])
-def test_badge_cannot_overwrite_another_file(tmp_path, monkeypatch, capsys, collision):
+def test_export_cannot_overwrite_another_file(tmp_path, monkeypatch, capsys, flag, collision):
     paths = write_reports(tmp_path)
     if collision == "xml":
         target = Path(paths[0])
@@ -972,11 +1017,11 @@ def test_badge_cannot_overwrite_another_file(tmp_path, monkeypatch, capsys, coll
 
     original = target.read_bytes()
     with pytest.raises(SystemExit) as error:
-        main([*paths, "--badge-output", str(target)])
+        main([*paths, flag, str(target)])
     assert error.value.code == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "--badge-output must use a different file" in captured.err
+    assert f"{flag} must use a different file" in captured.err
     assert target.read_bytes() == original
 
 

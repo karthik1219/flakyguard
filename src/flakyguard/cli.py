@@ -56,6 +56,21 @@ def render_markdown(flaky: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def pytest_node_id(name: str) -> str:
+    """Undo pytest's dotted JUnit class names for its default test file patterns."""
+    # Keep parameter IDs (including dots, spaces or ::) intact and on one line.
+    name = name.replace("\r", r"\r").replace("\n", r"\n")
+    classname, separator, test = name.partition("::")
+    if not separator or classname.endswith(".py"):
+        return name
+    parts = classname.split(".")
+    for index in reversed(range(len(parts))):
+        if parts[index].startswith("test_") or parts[index].endswith("_test"):
+            module = "/".join(parts[:index + 1]) + ".py"
+            return "::".join([module, *parts[index + 1:], test])
+    return name
+
+
 def render_badge(count: int) -> str:
     """Render a standalone SVG badge with the filtered flaky count."""
     label_width = 78
@@ -223,6 +238,10 @@ def main(argv: list[str] | None = None) -> int:
         "--badge-output", type=Path, metavar="FILE",
         help="write an SVG badge showing the filtered flaky test count to FILE",
     )
+    parser.add_argument(
+        "--quarantine-pytest", type=Path, metavar="FILE",
+        help="write matching flaky pytest node IDs to FILE, one per line",
+    )
     parser.add_argument("--fail-on-flaky", action=argparse.BooleanOptionalAction, default=None, help="exit 1 if any flaky test is found (for CI gates; or [tool.flakyguard] fail_on_flaky)")
     parser.add_argument(
         "--history", type=Path, metavar="FILE",
@@ -349,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not check history path {args.history}: {exc}", file=sys.stderr)
             return 2
 
-    if args.badge_output is not None:
+    if args.badge_output is not None or args.quarantine_pytest is not None:
         summary_path = os.getenv("GITHUB_STEP_SUMMARY")
         try:
             other_paths = [Path(path) for path in reports if path != "-"]
@@ -359,13 +378,20 @@ def main(argv: list[str] | None = None) -> int:
                     other_paths.extend(p for p in path.glob("*-result.json") if p.is_file())
             other_paths.extend(path for path in (args.output, args.html, args.history) if path is not None)
             other_paths.extend(Path(path) for path in (args.baseline, summary_path) if path)
-            if any(same_path(args.badge_output, path) for path in other_paths):
-                parser.error(
-                    "--badge-output must use a different file from input and output "
-                    "reports, baseline, history and step summary"
-                )
+            for flag, target in (
+                ("--badge-output", args.badge_output),
+                ("--quarantine-pytest", args.quarantine_pytest),
+            ):
+                if target is None:
+                    continue
+                if any(same_path(target, path) for path in other_paths):
+                    parser.error(
+                        f"{flag} must use a different file from input and output "
+                        "reports, baseline, history, step summary and other exports"
+                    )
+                other_paths.append(target)
         except (OSError, RuntimeError) as exc:
-            print(f"error: could not check badge path {args.badge_output}: {exc}", file=sys.stderr)
+            print(f"error: could not check export paths: {exc}", file=sys.stderr)
             return 2
 
     results = []
@@ -557,6 +583,15 @@ def main(argv: list[str] | None = None) -> int:
             args.badge_output.write_text(render_badge(len(flaky)), encoding="utf-8")
         except OSError as exc:
             print(f"error: could not write badge {args.badge_output}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
+
+    if args.quarantine_pytest is not None:
+        try:
+            with args.quarantine_pytest.open("w", encoding="utf-8", newline="\n") as target:
+                for row in flaky:
+                    target.write(pytest_node_id(row["name"]) + "\n")
+        except OSError as exc:
+            print(f"error: could not write quarantine {args.quarantine_pytest}: {exc}", file=sys.stderr)
             return 2
 
     summary_path = os.getenv("GITHUB_STEP_SUMMARY")

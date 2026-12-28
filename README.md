@@ -426,11 +426,34 @@ gate, regardless of `--top`: green for zero, red otherwise. It is written
 alongside the normal report, even when a flaky-test gate exits with code 1.
 Use a separate path from the input reports and any other report or summary files.
 
+### Pytest quarantine
+
+Generate a list of flaky tests from repeated `pytest --junitxml` reports.
+In Bash, pass each line as a separate argument so parameter IDs can contain spaces.
+
+```bash
+flakyguard reports/*.xml --quarantine-pytest quarantine.txt
+args=()
+while IFS= read -r node; do
+    args+=("--deselect=$node")
+done < quarantine.txt
+python -m pytest "${args[@]}"
+```
+
+The list uses the same filters as the CI gate, before `--top`. Each run replaces
+the file, leaving it empty if no tests qualify. For pytest's default
+`test_*.py` and `*_test.py` filenames, `tests.test_cart.TestCart::test_buy`
+becomes `tests/test_cart.py::TestCart::test_buy`. Existing node IDs and
+unrecognized names are kept as reported. Check custom naming schemes and
+`--junit-prefix` against `pytest --collect-only -q` before use. Pytest matches
+`--deselect` by prefix.
+
 ### Options
 
 | Flag | Meaning |
 |---|---|
 | `--history FILE` | Create or append a JSONL summary without altering the usual report. |
+| `--quarantine-pytest FILE` | Write one flaky pytest node ID per line, before `--top`. |
 | `--badge-output FILE` | Write an SVG badge with the filtered flaky test count, before `--top` truncation. |
 | `--version` | Print the package version and exit without reading reports |
 | `--min-runs N` | Runs required before a test can be called flaky (default 3) |
