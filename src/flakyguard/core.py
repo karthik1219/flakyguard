@@ -42,7 +42,8 @@ def _open_report(path: str):
 
 def _parse_junit_time(elem: ET.Element) -> float:
     try:
-        return float(elem.get("time", 0) or 0)
+        duration = float(elem.get("time", 0) or 0)
+        return duration if math.isfinite(duration) and duration >= 0 else 0.0
     except ValueError:
         return 0.0
 
@@ -111,6 +112,8 @@ def _parse_testng_iter(iterator) -> list[TestResult]:
         try:
             duration = float(method.get("duration-ms", 0) or 0) / 1000.0
         except ValueError:
+            duration = 0.0
+        if not math.isfinite(duration) or duration < 0:
             duration = 0.0
         results.append(TestResult(name, status, duration, retried=retried))
         method.clear()
