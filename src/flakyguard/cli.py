@@ -339,10 +339,20 @@ def main(argv: list[str] | None = None) -> int:
         else:
             reports.append(argument)
 
+    def input_paths():
+        for report in reports:
+            if report == "-":
+                continue
+            path = Path(report)
+            yield path
+            # Allure directories are one run, but their result files are inputs too.
+            if path.is_dir():
+                yield from (p for p in path.glob("*-result.json") if p.is_file())
+
     if args.history is not None:
-        other_paths = [Path(path) for path in reports if path != "-"]
-        other_paths.extend(path for path in (args.output, args.html) if path is not None)
         try:
+            other_paths = list(input_paths())
+            other_paths.extend(path for path in (args.output, args.html) if path is not None)
             if any(same_path(args.history, path) for path in other_paths):
                 parser.error("--history must use a different file from input and output reports")
         except (OSError, RuntimeError) as exc:
@@ -352,11 +362,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.badge_output is not None:
         summary_path = os.getenv("GITHUB_STEP_SUMMARY")
         try:
-            other_paths = [Path(path) for path in reports if path != "-"]
-            # Allure directories are one run, but their result files are inputs too.
-            for path in list(other_paths):
-                if path.is_dir():
-                    other_paths.extend(p for p in path.glob("*-result.json") if p.is_file())
+            other_paths = list(input_paths())
             other_paths.extend(path for path in (args.output, args.html, args.history) if path is not None)
             other_paths.extend(Path(path) for path in (args.baseline, summary_path) if path)
             if any(same_path(args.badge_output, path) for path in other_paths):
