@@ -68,7 +68,7 @@ def _parse_junit_iter(iterator, *, initial_stack: list[ET.Element] | None = None
             tag = _local(child.tag)
             if tag in ("failure", "error"):
                 status = "failed"
-            elif tag == "skipped":
+            elif tag == "skipped" and status != "failed":
                 status = "skipped"
             elif tag in ("flakyFailure", "flakyError", "rerunFailure", "rerunError"):
                 retry_durations.append(_parse_junit_time(child))
